@@ -1,8 +1,12 @@
-# 在 Mac 上配对 Apple Wireless Keyboard A1016
+# Apple Wireless Keyboard A1016：Mac 配对与功能键设置
 
 这是苹果第一代白色无线键盘，透明底壳、背面滑动开关，使用四节 AA 电池。我们在一台 M6 Mac mini 上用内置蓝牙完成了首次配对，确认系统加载了键盘驱动，并用实体键盘打字成功。成功环境为 macOS 27.3 Beta（26C5035r）和 blueutil 2.14.0。其他 macOS 版本的表现可能不同。[English guide](README.en.md)
 
 **成功那次的顺序是先临时开启经典配对，再重新扫描到键盘，最后让 Mac 和白色键盘使用同一个六位 PIN。** 工具负责 Mac 这一端，你只需要拨开关和输入数字。配对完成后，工具会恢复临时设置。
+
+## 配对后，把功能键用起来
+
+可选的 A1016 Keys 布局把 F1–F4 设为全选、复制、粘贴和区域截图到剪贴板，F5/F6 负责屏幕亮度，右上角 ⏏ 轻按即可播放或暂停。工具在本机编译，提供配对后的安装、验证和卸载命令。[完整键位表与安装说明](function-keys/README.md)
 
 ## 用小工具配对
 
@@ -41,7 +45,7 @@
 
 > 用 $pair-a1016-keyboard 帮我连接这把白色苹果键盘。
 
-仓库中的 [SKILL.md](skills/pair-a1016-keyboard/SKILL.md) 和 [工具源码](skills/pair-a1016-keyboard/scripts/a1016-pair) 与对应版本的下载件一致。Release 附有 SHA-256 校验值；将两个下载件和 `SHA256SUMS` 放在同一目录，可运行 `shasum -a 256 -c SHA256SUMS`。
+仓库中的 [SKILL.md](skills/pair-a1016-keyboard/SKILL.md) 和 [工具源码](skills/pair-a1016-keyboard/scripts/a1016-pair) 与对应版本的下载件一致。Release 附有 `SHA256SUMS`。下载全部工具后，在同一目录运行 `shasum -a 256 -c SHA256SUMS`。若只下载了配对工具，可运行 `shasum -a 256 a1016-pair pair-a1016-keyboard.zip`，对照这两个文件的校验值。
 
 ## 方法来源
 

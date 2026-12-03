@@ -1,6 +1,10 @@
-# Pair an Apple Wireless Keyboard A1016 with a Mac
+# Apple Wireless Keyboard A1016 on Mac: pairing and function keys
 
 The original white Apple Wireless Keyboard has a clear base, a sliding switch and four AA batteries. We paired one to an M6 Mac mini using its built-in Bluetooth on macOS 27.3 Beta (26C5035r) with blueutil 2.14.0. macOS registered the HID keyboard, and the owner confirmed typing. This is one tested hardware and OS combination. [中文指南](README.md)
+
+## Use the function row after pairing
+
+The optional A1016 Keys layout gives F1–F4 editing and screenshot actions, F5/F6 native display brightness, and the top-right ⏏ key play/pause. Build the helper locally after pairing. [Key map, installation and removal](function-keys/README.en.md)
 
 ## Pair the keyboard
 
@@ -34,6 +38,6 @@ A device name in Settings may be cached. A fresh scan, a paired device, a connec
 
 ## Install the Codex skill
 
-Download `pair-a1016-keyboard.zip` from the [release](https://github.com/Sunbelife/a1016-keyboard-macos/releases/latest), extract it, and place the entire `pair-a1016-keyboard` directory in `~/.agents/skills/`. In a new Codex chat, ask “Use $pair-a1016-keyboard to connect my original white Apple keyboard.” The archive includes the [skill](skills/pair-a1016-keyboard/SKILL.md) and the same [CLI](skills/pair-a1016-keyboard/scripts/a1016-pair) as the standalone download. To verify both downloads, place them alongside `SHA256SUMS` and run `shasum -a 256 -c SHA256SUMS`.
+Download `pair-a1016-keyboard.zip` from the [release](https://github.com/Sunbelife/a1016-keyboard-macos/releases/latest), extract it, and place the entire `pair-a1016-keyboard` directory in `~/.agents/skills/`. In a new Codex chat, ask “Use $pair-a1016-keyboard to connect my original white Apple keyboard.” The archive includes the [skill](skills/pair-a1016-keyboard/SKILL.md) and the same [CLI](skills/pair-a1016-keyboard/scripts/a1016-pair) as the standalone download. To verify all release assets, place them alongside `SHA256SUMS` and run `shasum -a 256 -c SHA256SUMS`. If you downloaded only the pairing tools, run `shasum -a 256 a1016-pair pair-a1016-keyboard.zip` and compare the two entries.
 
 The six-digit procedure was reported by an A1016 owner on macOS 27.2.1. Thanks to the blueutil maintainers and keyboard owners who documented their results. [blueutil](https://github.com/toy/blueutil) · [Six-digit PIN report](https://www.reddit.com/r/VintageApple/comments/1t9g2l7/ive_had_this_gorgeous_a1016_wireless_keyboard_for/) · [Upstream A1016 discussion](https://github.com/toy/blueutil/issues/71)

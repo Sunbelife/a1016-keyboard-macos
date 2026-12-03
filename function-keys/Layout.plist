@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>F1</key>
+	<integer>30064771183</integer>
+	<key>F2</key>
+	<integer>30064771180</integer>
+	<key>F3</key>
+	<integer>30064771181</integer>
+	<key>F4</key>
+	<integer>30064771176</integer>
+	<key>F5</key>
+	<integer>280379760050209</integer>
+	<key>F6</key>
+	<integer>280379760050208</integer>
+	<key>F7</key>
+	<integer>30064771136</integer>
+	<key>F8</key>
+	<integer>30064771137</integer>
+	<key>F9</key>
+	<integer>30064771138</integer>
+	<key>F10</key>
+	<integer>280379760050192</integer>
+	<key>F11</key>
+	<integer>30064771134</integer>
+	<key>F12</key>
+	<integer>30064771182</integer>
+	<key>F13</key>
+	<integer>51539608097</integer>
+	<key>F14</key>
+	<integer>30064771132</integer>
+	<key>F15</key>
+	<integer>30064771133</integer>
+	<key>F16</key>
+	<integer>30064771179</integer>
+	<key>Eject</key>
+	<integer>51539607757</integer>
+</dict>
+</plist>

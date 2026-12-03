@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Build and manage the A1016 function-row helper for the current macOS login."""
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SOURCE = Path(__file__).resolve().parent
+LABEL = "io.github.sunbelife.a1016.keys"
+BASE = Path.home() / "Library/Application Support/A1016 Function Keys"
+APP_NAME = "A1016 Keys.app"
+APP = BASE / APP_NAME
+DEVICE = BASE / "Device.plist"
+AGENT = Path.home() / "Library/LaunchAgents" / (LABEL + ".plist")
+DOMAIN = f"gui/{os.getuid()}"
+JOB = DOMAIN + "/" + LABEL
+MATCH = dict(VendorID=1452, ProductID=520, Transport="Bluetooth", PrimaryUsagePage=1, PrimaryUsage=6)
+FILES = ("A1016Keys.m", "Info.plist", "Layout.plist")
+
+
+def devices():
+    raw = subprocess.check_output(["/usr/bin/hidutil", "list", "--ndjson", "--matching", json.dumps(MATCH)], text=True)
+    records = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    return {r["LocationID"]: r.get("Product", "A1016") for r in records
+            if r.get("type") == "service" and isinstance(r.get("LocationID"), int)
+            and all(r.get(k) == v for k, v in MATCH.items())}
+
+
+def select(found, requested):
+    if requested is None and len(found) == 1:
+        return next(iter(found))
+    if requested is not None and requested in found:
+        return requested
+    raise ValueError("Connect one A1016, or use list and pass --location with one of its listed IDs.")
+
+
+def read(path):
+    return plistlib.loads(path.read_bytes())
+
+
+def save(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
+        temp = Path(output.name)
+        try:
+            plistlib.dump(value, output)
+            output.flush()
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def signature():
+    digest = hashlib.sha256()
+    for name in FILES:
+        digest.update((SOURCE / name).read_bytes())
+    return digest.hexdigest()
+
+
+def exe(app):
+    return app / "Contents/MacOS/A1016Keys"
+
+
+def build(app):
+    contents = app / "Contents"
+    exe(app).parent.mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    shutil.copyfile(SOURCE / "Info.plist", contents / "Info.plist")
+    shutil.copyfile(SOURCE / "Layout.plist", contents / "Resources/Layout.plist")
+    subprocess.run(["/usr/bin/xcrun", "clang", "-fobjc-arc", "-Wall", "-Werror", "-O2",
+                    "-framework", "Cocoa", "-framework", "Carbon", "-framework", "IOKit",
+                    "-framework", "ApplicationServices", str(SOURCE / "A1016Keys.m"), "-o", str(exe(app))], check=True)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(app)], check=True)
+
+
+def loaded():
+    return subprocess.run(["/bin/launchctl", "print", JOB], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0
+
+
+def stop():
+    if loaded():
+        subprocess.run(["/bin/launchctl", "bootout", JOB], check=True)
+
+
+def start():
+    if not loaded():
+        subprocess.run(["/bin/launchctl", "bootstrap", DOMAIN, str(AGENT)], check=True)
+
+
+@contextlib.contextmanager
+def lock():
+    BASE.mkdir(parents=True, exist_ok=True)
+    with (BASE / ".lock").open("a") as fp:
+        fcntl.flock(fp, fcntl.LOCK_EX)
+        yield
+
+
+def install(location):
+    chosen = select(devices(), location)
+    version = signature()
+    previous = read(DEVICE) if DEVICE.exists() else {}
+    changed = not exe(APP).is_file() or previous.get("Build") != version
+    with tempfile.TemporaryDirectory(dir=BASE, prefix=".build-") as tmp:
+        stage = Path(tmp) / APP_NAME
+        if changed:
+            build(stage)
+        if previous and (changed or previous.get("LocationID") != chosen):
+            stop()
+            if exe(APP).exists():
+                subprocess.run([str(exe(APP)), "restore"], check=True)
+            (BASE / "PreviousMappings.plist").unlink(missing_ok=True)
+        if changed:
+            # Save the previous app outside Launch Services' app discovery while swapping.
+            old = Path(tmp) / "previous.bundle"
+            if APP.exists():
+                APP.rename(old)
+            try:
+                stage.rename(APP)
+            except OSError:
+                if old.exists():
+                    old.rename(APP)
+                raise
+        save(DEVICE, {"LocationID": chosen, "Build": version})
+        AGENT.parent.mkdir(parents=True, exist_ok=True)
+        save(AGENT, {"Label": LABEL, "ProgramArguments": [str(exe(APP)), "run"], "RunAtLoad": True,
+                     "KeepAlive": True, "ThrottleInterval": 10, "ProcessType": "Interactive"})
+        start()
+    print(f"Installed for LocationID {chosen:#x}. Allow this app in Privacy & Security > Accessibility:\n{APP}")
+
+
+def uninstall():
+    stop()
+    if exe(APP).is_file() and DEVICE.exists():
+        subprocess.run([str(exe(APP)), "restore"], check=True)
+    AGENT.unlink(missing_ok=True)
+    if APP.exists():
+        shutil.rmtree(APP)
+    for path in (DEVICE, BASE / "PreviousMappings.plist"):
+        path.unlink(missing_ok=True)
+    print("Removed the login helper and restored any owned mappings on the connected keyboard.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    subs = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("list", "status", "uninstall"):
+        subs.add_parser(name)
+    ins = subs.add_parser("install")
+    ins.add_argument("--location", type=lambda s: int(s, 0), help="LocationID from list (decimal or 0x-prefixed hex)")
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        parser.error("macOS required")
+    if args.cmd == "list":
+        found = devices()
+        for loc, name in found.items():
+            print(f"{loc:#x}  {name}")
+        if not found:
+            print("No connected Bluetooth A1016 HID keyboard.")
+    elif args.cmd == "status":
+        if not exe(APP).is_file():
+            print("Not installed.")
+            return
+        print("Login helper:", "loaded" if loaded() else "stopped", flush=True)
+        subprocess.run([str(exe(APP)), "probe"], check=True)
+    else:
+        if os.geteuid() == 0:
+            parser.error("Run as the signed-in user.")
+        if args.cmd == "uninstall" and not BASE.exists() and not AGENT.exists():
+            print("Not installed.")
+            return
+        with lock():
+            if args.cmd == "install":
+                install(args.location)
+            else:
+                uninstall()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError, plistlib.InvalidFileException) as error:
+        sys.exit(f"a1016-keys: {error}")
