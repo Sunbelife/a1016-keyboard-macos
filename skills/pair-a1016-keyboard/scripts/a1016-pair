@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Pair an original Apple Wireless Keyboard using a fresh Classic Bluetooth inquiry."""
+import argparse
+import contextlib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+DOMAIN = "/Library/Preferences/com.apple.Bluetooth"
+KEY = "ClassicPairingEnabled"
+PIN = "000000"
+
+# Only this fixed program runs elevated. The socket carries a ready signal and
+# its lifetime bounds the preference change. All Bluetooth I/O runs as the user.
+ADMIN = r'''
+import fcntl, os, socket, subprocess, sys
+domain, key, channel = sys.argv[1:]
+defaults = "/usr/bin/defaults"
+os.environ["LC_ALL"] = "C"
+def read(*args):
+    return subprocess.run([defaults, *args], capture_output=True, text=True)
+def notify():
+    subprocess.run(["/usr/bin/notifyutil", "-p", "com.apple.bluetooth.prefsChanged"], check=True)
+def snapshot():
+    p = read("read-type", domain, key)
+    if p.returncode:
+        error = (p.stdout + p.stderr).lower()
+        if "could not find key" in error or "does not exist" in error or ("domain" in error and "not found" in error):
+            return None
+        raise RuntimeError("Unable to read the Bluetooth preference type")
+    kind = p.stdout.strip().lower().split()[-1]
+    if kind not in ("string", "integer", "boolean"):
+        raise RuntimeError("Existing preference has an unsupported type; it was left intact")
+    value = read("read", domain, key)
+    value.check_returncode()
+    return kind, value.stdout.removesuffix("\n")
+def write(kind, value):
+    flag = {"string":"-string", "integer":"-int", "boolean":"-bool"}[kind]
+    if kind == "boolean":
+        value = "true" if value.strip().lower() in ("1", "true", "yes") else "false"
+    subprocess.run([defaults, "write", domain, key, flag, value], check=True)
+
+with socket.socket(socket.AF_UNIX) as peer:
+    peer.connect(channel)
+    # Kernel releases the lock when the worker exits, including after a crash.
+    with open("/private/var/run/a1016-keyboard-pair.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Another A1016 pairing session is active")
+        before = snapshot()
+        enabled = before is not None and before[1].strip().lower() in ("1","true","yes")
+        try:
+            if not enabled:
+                write("string", "1")
+                notify()
+                if snapshot() != ("string", "1"):
+                    raise RuntimeError("The temporary preference did not take effect")
+            peer.sendall(b"1")
+            peer.settimeout(230)
+            try:
+                peer.recv(1)
+            except socket.timeout:
+                pass
+        finally:
+            current = snapshot()
+            if not enabled and current not in (before, ("string", "1")):
+                raise RuntimeError("The preference changed outside this tool and was left as found")
+            if not enabled and current == ("string", "1"):
+                if before is None:
+                    subprocess.run([defaults, "delete", domain, key], check=True)
+                else:
+                    write(*before)
+                notify()
+                if snapshot() != before:
+                    raise RuntimeError("Restoring the previous preference could not be verified")
+'''
+
+APPLE_AUTH = ('on run argv\n'
+              'do shell script (item 1 of argv) with administrator privileges '
+              'with prompt "Temporarily enable Classic Bluetooth pairing for the Apple A1016 keyboard."\n'
+              'end run')
+
+
+def say(message):
+    print(message, flush=True)
+
+
+def address(text):
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}", text):
+        raise ValueError("Expected a Bluetooth device address (six hexadecimal pairs).")
+    digits = re.sub("[:-]", "", text).lower()
+    return "-".join(digits[i:i+2] for i in range(0, 12, 2))
+
+
+def blue_json(*args, timeout=15):
+    result = subprocess.run(["blueutil", "--format", "json", *args], check=True,
+                            stdout=subprocess.PIPE, text=True, timeout=timeout)
+    return json.loads(result.stdout)
+
+
+def info(target):
+    result = blue_json("--info", target)
+    if not isinstance(result, dict) or address(result.get("address", "")) != target:
+        raise RuntimeError("blueutil did not return a device record for the requested address.")
+    return result
+
+
+def report(state):
+    say("{}  {}  paired={}  connected={}".format(
+        state["address"], state.get("name") or "(unnamed)", state["paired"], state["connected"]))
+
+
+def inquire():
+    return blue_json("--inquiry", "10", timeout=25)
+
+
+@contextlib.contextmanager
+def classic_window():
+    # A short /tmp path also fits macOS's Unix-domain socket path limit.
+    with tempfile.TemporaryDirectory(prefix="a1016-", dir="/private/tmp") as work:
+        path = os.path.join(work, "control")
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(path)
+            listener.listen(1)
+            listener.settimeout(0.5)
+            cmd = shlex.join(["/usr/bin/python3", "-I", "-c", ADMIN, DOMAIN, KEY, path])
+            auth = subprocess.Popen(["/usr/bin/osascript", "-e", APPLE_AUTH, cmd])
+            try:
+                deadline = time.monotonic() + 120
+                while auth.poll() is None and time.monotonic() < deadline:
+                    try:
+                        peer, _ = listener.accept()
+                    except socket.timeout:
+                        continue
+                    with peer:
+                        # macOS LOCAL_PEERCRED via getpeereid on its socket fd.
+                        import ctypes
+                        uid, gid = ctypes.c_uint(), ctypes.c_uint()
+                        if ctypes.CDLL(None).getpeereid(peer.fileno(), ctypes.byref(uid), ctypes.byref(gid)) or uid.value != 0:
+                            continue
+                        peer.settimeout(15)
+                        if peer.recv(1) != b"1":
+                            raise RuntimeError("Administrator helper could not prepare Classic pairing.")
+                        yield
+                        # Closing this socket also restores settings on Ctrl-C or parent exit.
+                        return
+                raise RuntimeError("Administrator authorization was cancelled or timed out.")
+            finally:
+                # Close any pending listener before waiting for the worker to finish.
+                listener.close()
+                try:
+                    rc = auth.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    auth.terminate()
+                    auth.wait(timeout=5)
+                    raise RuntimeError("Administrator helper did not finish; check the ClassicPairingEnabled setting.")
+                if rc:
+                    raise RuntimeError("Administrator helper exited with status {}. See the macOS error above.".format(rc))
+
+
+def wait_connected(target, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        state = info(target)
+        if (state["connected"] and state["paired"]) or time.monotonic() >= end:
+            return state
+        time.sleep(1)
+
+
+def connect_paired(target):
+    say("A pairing record exists. Trying the saved connection.")
+    try:
+        subprocess.run(["blueutil", "--connect", target], timeout=25)
+    except subprocess.TimeoutExpired:
+        say("The reconnect request timed out.")
+    state = wait_connected(target, 3)
+    report(state)
+    if not (state["paired"] and state["connected"]):
+        raise RuntimeError("Reconnect failed. For a fresh pairing, forget only this keyboard in Bluetooth settings, then rerun pair.")
+
+
+def pair(target):
+    state = info(target)
+    if state["paired"]:
+        if state["connected"]:
+            report(state)
+        else:
+            connect_paired(target)
+        return
+
+    say("Approve the temporary Classic pairing setting in the macOS administrator dialog.")
+    with classic_window():
+        say("SCAN NOW / 开始扫描：switch the white keyboard off and on. Wait for PAIR NOW.")
+        for _ in range(4):
+            devices = inquire()
+            if any(address(item["address"]) == target for item in devices):
+                break
+        else:
+            raise RuntimeError("Keyboard was not rediscovered. Check the address and flashing light.")
+        say("PAIR NOW / 现在输入：type 000000 on the WHITE keyboard's top number row, then press Return.")
+        try:
+            result = subprocess.run(["blueutil", "--pair", target, PIN], timeout=60)
+            if result.returncode:
+                say("Pair command returned {}. Checking the device state.".format(result.returncode))
+        except subprocess.TimeoutExpired:
+            say("The PIN exchange timed out. Checking the device state.")
+        state = wait_connected(target, 4)
+        if state["paired"] and not state["connected"]:
+            connect_paired(target)
+        elif not (state["paired"] and state["connected"]):
+            report(state)
+            raise RuntimeError("The keyboard did not finish pairing and connecting.")
+    state = info(target)
+    report(state)
+    if not (state["paired"] and state["connected"]):
+        raise RuntimeError("The connection was not verified after restoring the preference.")
+    say("Type a few characters in a text field to verify input. / 请在文本框内试打几个字。")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("scan", help="list devices found during a 10-second Classic Bluetooth inquiry")
+    for name, help_text in [("status", "read the selected device state"), ("pair", "pair or reconnect an A1016")]:
+        p = commands.add_parser(name, help=help_text)
+        p.add_argument("address", nargs="?", help="the keyboard address shown by scan")
+    args = parser.parse_args()
+    if sys.platform != "darwin" or os.geteuid() == 0:
+        raise RuntimeError("Run this tool as your normal macOS login user.")
+    if not shutil.which("blueutil"):
+        raise RuntimeError("Install blueutil with: brew install blueutil")
+    power = subprocess.check_output(["blueutil", "--power"], text=True, timeout=10).strip()
+    if power != "1":
+        raise RuntimeError("Turn Bluetooth on in System Settings and retry.")
+    if args.command == "scan":
+        devices = inquire()
+        for device in devices:
+            say("{}  {}".format(device["address"], device.get("name") or "(unnamed)"))
+        if not devices:
+            say("No devices found. Turn on the keyboard and scan while its green light is blinking.")
+        return
+    target = address(args.address or input("Keyboard Bluetooth address: ").strip())
+    if args.command == "status":
+        report(info(target))
+    else:
+        pair(target)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, EOFError) as exc:
+        sys.exit("a1016-pair: {}".format(exc))

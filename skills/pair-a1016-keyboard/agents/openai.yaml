@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pair an Apple A1016 Keyboard"
+  short_description: "Pair the original white Apple keyboard on macOS"
+  default_prompt: "Use $pair-a1016-keyboard to help me connect my four-AA Apple Wireless Keyboard to this Mac."
